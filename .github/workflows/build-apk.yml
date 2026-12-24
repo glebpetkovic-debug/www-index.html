@@ -8,6 +8,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -16,17 +17,21 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+          cache: 'gradle'
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
+          cache: 'npm'
 
       - name: Accept Android SDK Licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
 
       - name: Build Debug APK
+        timeout-minutes: 12
         run: |
+          set -e
           ls -la www
           npm init -y
           node -e "const p=require('./package.json'); p.name='maze-runner'; require('fs').writeFileSync('package.json', JSON.stringify(p,null,2));"
@@ -36,7 +41,7 @@ jobs:
           npx cap sync android
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew assembleDebug --no-daemon --offline || ./gradlew assembleDebug --no-daemon
           ls -lh app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload APK Artifact
