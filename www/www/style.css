@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Maze Runner</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <div class="hud">
+    <div class="col">
+      <div class="pill">
+        <div>Сектор <b id="lvlText">1</b> · Ключи: <b id="keysText">0/3</b> · <b id="shardsText">0💎</b></div>
+        <div class="bars">
+          <div class="bar"><i class="hp-fill" id="hpBar" style="width:100%"></i></div>
+          <div class="bar"><i class="st-fill" id="stBar" style="width:100%"></i></div>
+          <div class="bar"><i class="bt-fill" id="btBar" style="width:100%"></i></div>
+        </div>
+      </div>
+      <div class="pill warn" id="hudCycle">
+        <span id="cycleLabel">День: <b id="timerText">01:30</b></span> · <span id="gateLabel">Врата закрыты</span>
+      </div>
+      <div class="pill">Цель: <b id="questText">Собери 2 осколка</b></div>
+    </div>
+
+    <div class="col" style="align-items:flex-end;">
+      <div class="top-actions">
+        <button class="icon-btn" id="themeBtn">ТЕМА: МОХ</button>
+        <button class="icon-btn" id="soundBtn">ЗВУК</button>
+        <button class="icon-btn" id="pauseBtn">МЕНЮ</button>
+      </div>
+      <canvas id="radar" width="96" height="96"></canvas>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <div class="controls">
+    <div class="round-btn small pulse" id="flashBtn">ИМПУЛЬС</div>
+    <div class="round-btn small" id="healBtn">ХИЛ<br><span id="healCount">1</span></div>
+    <div class="round-btn" id="sprintBtn">РЫВОК</div>
+  </div>
+
+  <div class="overlay" id="menuOverlay">
+    <div class="title" id="menuTitle">БЕГУЩИЙ В ЛАБИРИНТЕ</div>
+    <div class="sub" id="menuDesc">Собери 3 рубильника до ночи, используй импульс фонаря против Гриверов и выполняй бонусную цель сектора.</div>
+    <button class="btn-main" id="startBtn">ВОЙТИ В СЕКТОР</button>
+    <div class="upgrades">
+      <button class="upg" id="upgSpeed"><b>Скорость</b><span id="upgSpeedInfo">Lv.1</span></button>
+      <button class="upg" id="upgStamina"><b>Выносливость</b><span id="upgStaminaInfo">Lv.1</span></button>
+      <button class="upg" id="upgLight"><b>Фонарь</b><span id="upgLightInfo">Lv.1</span></button>
+    </div>
+    <div class="meta" id="metaText">Пройдено: 0 · Осколки: 0</div>
+    <div class="log" id="logText">Лучший забег: —</div>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
