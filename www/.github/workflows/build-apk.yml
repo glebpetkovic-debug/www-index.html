@@ -1,0 +1,306 @@
+const canvas = document.getElementById("game"), ctx = canvas.getContext("2d");
+const radar = document.getElementById("radar"), rctx = radar.getContext("2d");
+let W = 0, H = 0, DPR = Math.min(window.devicePixelRatio || 1, 2);
+function resize() { W = innerWidth; H = innerHeight; canvas.width = W * DPR; canvas.height = H * DPR; ctx.setTransform(DPR, 0, 0, DPR, 0, 0); }
+addEventListener("resize", resize); resize();
+
+const audio = {
+  ctx: null, muted: false, stepTimer: 0, hbTimer: 0,
+  init() { const AC = window.AudioContext || window.webkitAudioContext; if (!this.ctx && AC) this.ctx = new AC(); if (this.ctx && this.ctx.state === "suspended") this.ctx.resume(); },
+  tone(f, d, type = "sine", vol = 0.08, slide = 0) {
+    if (this.muted || !this.ctx) return;
+    const t = this.ctx.currentTime, o = this.ctx.createOscillator(), g = this.ctx.createGain();
+    o.type = type; o.frequency.setValueAtTime(f, t);
+    if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, f + slide), t + d);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + d);
+    o.connect(g); g.connect(this.ctx.destination); o.start(t); o.stop(t + d);
+  }
+};
+
+const THEMES = ["moss", "neon", "ash"];
+const THEME_NAMES = { moss: "МОХ", neon: "НЕОН", ash: "ПЕПЕЛ" };
+const save = {
+  level: +localStorage.getItem("mr_lvl") || 1, cleared: +localStorage.getItem("mr_cleared") || 0,
+  shards: +localStorage.getItem("mr_shards") || 0, spdLv: +localStorage.getItem("mr_spd") || 1,
+  staLv: +localStorage.getItem("mr_sta") || 1, lgtLv: +localStorage.getItem("mr_lgt") || 1,
+  bestSec: +localStorage.getItem("mr_best") || 0, theme: localStorage.getItem("mr_theme") || "moss",
+  persist() {
+    localStorage.setItem("mr_lvl", this.level); localStorage.setItem("mr_cleared", this.cleared);
+    localStorage.setItem("mr_shards", this.shards); localStorage.setItem("mr_spd", this.spdLv);
+    localStorage.setItem("mr_sta", this.staLv); localStorage.setItem("mr_lgt", this.lgtLv);
+    localStorage.setItem("mr_best", this.bestSec); localStorage.setItem("mr_theme", this.theme);
+  }
+};
+const upgCost = (lv) => lv * 15;
+
+const TILE = 56, TEX = {};
+function buildTextures() {
+  const wallC = document.createElement("canvas"); wallC.width = TILE; wallC.height = TILE;
+  const w = wallC.getContext("2d"), g = w.createLinearGradient(0, 0, TILE, TILE);
+  if (save.theme === "neon") { g.addColorStop(0, "#1e1b4b"); g.addColorStop(1, "#090d16"); }
+  else if (save.theme === "ash") { g.addColorStop(0, "#3f3f46"); g.addColorStop(1, "#18181b"); }
+  else { g.addColorStop(0, "#3b4656"); g.addColorStop(1, "#151a22"); }
+  w.fillStyle = g; w.fillRect(0, 0, TILE, TILE);
+  w.strokeStyle = save.theme === "neon" ? "rgba(56,189,248,0.45)" : "rgba(255,255,255,0.14)";
+  w.lineWidth = 2; w.strokeRect(2, 2, TILE - 4, TILE - 4);
+  if (save.theme === "moss") {
+    w.fillStyle = "rgba(34,197,94,0.28)";
+    for (let i = 0; i < 7; i++) { w.beginPath(); w.arc(10 + (i*17)%38, 12 + (i*23)%34, 3 + (i%3), 0, Math.PI*2); w.fill(); }
+  }
+  const floorC = document.createElement("canvas"); floorC.width = TILE; floorC.height = TILE;
+  const f = floorC.getContext("2d");
+  f.fillStyle = save.theme === "neon" ? "#0b1020" : save.theme === "ash" ? "#16161a" : "#111620";
+  f.fillRect(0, 0, TILE, TILE);
+  f.strokeStyle = "rgba(255,255,255,0.035)"; f.strokeRect(0.5, 0.5, TILE - 1, TILE - 1);
+  TEX.wall = wallC; TEX.floor = floorC;
+  document.getElementById("themeBtn").textContent = `ТЕМА: ${THEME_NAMES[save.theme]}`;
+}
+buildTextures();
+
+let toastTimer = null;
+function showToast(m) {
+  const el = document.getElementById("toast"); el.textContent = m; el.classList.add("show");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove("show"), 1800);
+}
+
+function refreshMenuUI() {
+  document.getElementById("startBtn").textContent = `ВОЙТИ В СЕКТОР ${save.level}`;
+  document.getElementById("upgSpeedInfo").textContent = `Lv.${save.spdLv} · ${upgCost(save.spdLv)}`;
+  document.getElementById("upgStaminaInfo").textContent = `Lv.${save.staLv} · ${upgCost(save.staLv)}`;
+  document.getElementById("upgLightInfo").textContent = `Lv.${save.lgtLv} · ${upgCost(save.lgtLv)}`;
+  document.getElementById("metaText").textContent = `Пройдено: ${save.cleared} · Осколки: ${save.shards}💎`;
+  document.getElementById("logText").textContent = `Лучший забег: ${save.bestSec ? save.bestSec + " сек" : "—"}`;
+}
+refreshMenuUI();
+
+let cols = 19, rows = 19, grid = [], explored = [], shiftedWalls = [];
+let keys = [], pickups = [], grievers = [], pulses = [];
+let gate = { x: 0, y: 0, open: false };
+let cycleTimer = 90, isNight = false, shiftDone = false, shake = 0, hitCooldown = 0, runTime = 0, flashCd = 0;
+let running = false, paused = false, lastTs = 0;
+let quest = { text: "", target: 2, cur: 0, reward: 15, done: false, type: "shards" };
+const player = { x: 0, y: 0, r: 12, angle: 0, hp: 100, maxHp: 100, stamina: 100, maxStamina: 100, battery: 100, medkits: 1, keysGot: 0, sprint: false };
+
+function buildLevel(lvl) {
+  const size = Math.min(17 + lvl * 2, 33);
+  cols = size % 2 === 0 ? size + 1 : size; rows = cols;
+  grid = Array.from({ length: rows }, () => Array(cols).fill(1));
+  explored = Array.from({ length: rows }, () => Array(cols).fill(false));
+  shiftedWalls = []; pulses = [];
+  function carve(cx, cy) {
+    grid[cy][cx] = 0;
+    const dirs = [[0,-2],[2,0],[0,2],[-2,0]].sort(() => Math.random() - 0.5);
+    for (const [dx, dy] of dirs) {
+      const nx = cx + dx, ny = cy + dy;
+      if (nx > 0 && ny > 0 && nx < cols - 1 && ny < rows - 1 && grid[ny][nx] === 1) { grid[cy + dy/2][cx + dx/2] = 0; carve(nx, ny); }
+    }
+  }
+  carve(1, 1);
+  for (let i = 0; i < cols; i++) {
+    const rx = 2 + Math.floor(Math.random() * (cols - 4)), ry = 2 + Math.floor(Math.random() * (rows - 4));
+    if (grid[ry][rx] === 1 && ((grid[ry][rx-1]===0 && grid[ry][rx+1]===0) || (grid[ry-1][rx]===0 && grid[ry+1][rx]===0))) grid[ry][rx] = 0;
+  }
+  const mid = Math.floor(cols / 2);
+  for (let y = mid - 1; y <= mid + 1; y++) for (let x = mid - 1; x <= mid + 1; x++) grid[y][x] = 2;
+  player.x = (mid + 0.5) * TILE; player.y = (mid + 0.5) * TILE;
+  player.maxHp = 100; player.hp = 100; player.maxStamina = 100 + (save.staLv - 1) * 20;
+  player.stamina = player.maxStamina; player.battery = 100; player.medkits = 1; player.keysGot = 0;
+  hitCooldown = 0; runTime = 0; flashCd = 0;
+
+  const free = [];
+  for (let y = 1; y < rows - 1; y++) for (let x = 1; x < cols - 1; x++) if (grid[y][x] === 0 && Math.hypot(x - mid, y - mid) > 4) free.push({ x, y });
+  free.sort(() => Math.random() - 0.5);
+  keys = free.slice(0, 3).map((c, i) => ({ x: (c.x + 0.5) * TILE, y: (c.y + 0.5) * TILE, taken: false, p: i }));
+  const edge = free.find(c => c.x === 1 || c.y === 1 || c.x === cols - 2 || c.y === rows - 2) || free[3];
+  gate = { x: (edge.x + 0.5) * TILE, y: (edge.y + 0.5) * TILE, open: false };
+
+  const types = ["shard", "shard", "shard", "battery", "battery", "medkit"];
+  pickups = free.slice(4, 15).map((c, i) => ({ x: (c.x + 0.5) * TILE, y: (c.y + 0.5) * TILE, type: types[i % types.length], taken: false }));
+  grievers = Array.from({ length: Math.min(2 + Math.floor(lvl / 2), 6) }, (_, i) => {
+    const sp = free[15 + i] || free[0];
+    return { x: (sp.x + 0.5) * TILE, y: (sp.y + 0.5) * TILE, r: 13, dir: i % 4, speed: 105 + lvl * 5, active: false, stun: 0 };
+  });
+  quest = lvl % 2 === 0
+    ? { type: "night", text: "Переживи ночь", target: 1, cur: 0, reward: 20, done: false }
+    : { type: "shards", text: "Собери 2 осколка", target: 2, cur: 0, reward: 15, done: false };
+  cycleTimer = Math.max(58, 90 - lvl * 2); isNight = false; shiftDone = false;
+}
+
+function triggerFlash() {
+  audio.init();
+  if (flashCd > 0 || player.battery < 22) return showToast("Нужен заряд батареи (22%)");
+  player.battery -= 22; flashCd = 4.5; shake = 10;
+  pulses.push({ x: player.x, y: player.y, r: 12, maxR: TILE * 4.2, alpha: 0.9 });
+  audio.tone(780, 0.22, "sawtooth", 0.09, -460);
+  let hit = 0;
+  grievers.forEach(g => {
+    if (!g.active) return;
+    const dx = g.x - player.x, dy = g.y - player.y, d = Math.hypot(dx, dy);
+    if (d < TILE * 4.2) { g.stun = 3.2; g.x += (dx / (d || 1)) * 26; g.y += (dy / (d || 1)) * 26; hit++; }
+  });
+  showToast(hit ? `Ослеплено Гриверов: ${hit}` : "Импульс фонаря!");
+}
+
+function shiftMazeWalls() {
+  const mid = Math.floor(cols / 2), pc = Math.floor(player.x / TILE), pr = Math.floor(player.y / TILE);
+  let n = 0;
+  for (let a = 0; a < 90 && n < 12; a++) {
+    const x = 2 + Math.floor(Math.random() * (cols - 4)), y = 2 + Math.floor(Math.random() * (rows - 4));
+    if (Math.abs(x - mid) <= 2 && Math.abs(y - mid) <= 2) continue;
+    if (Math.hypot(x - pc, y - pr) < 3) continue;
+    grid[y][x] = grid[y][x] === 1 ? 0 : 1; shiftedWalls.push({ x, y, t: 2.5 }); n++;
+  }
+  shake = 16; audio.tone(110, 0.45, "sawtooth", 0.11, -55);
+  if (navigator.vibrate) navigator.vibrate([120, 60, 140]);
+  showToast("Стены сдвинулись!");
+}
+
+function moveCircle(ent, vx, vy, dt) {
+  const r = ent.r;
+  const hits = (px, py) => {
+    const c0 = Math.floor((px-r)/TILE), c1 = Math.floor((px+r)/TILE), r0 = Math.floor((py-r)/TILE), r1 = Math.floor((py+r)/TILE);
+    for (let rr = r0; rr <= r1; rr++) for (let cc = c0; cc <= c1; cc++) if (rr < 0 || cc < 0 || rr >= rows || cc >= cols || grid[rr][cc] === 1) return true;
+    return false;
+  };
+  if (!hits(ent.x + vx*dt, ent.y)) ent.x += vx*dt;
+  if (!hits(ent.x, ent.y + vy*dt)) ent.y += vy*dt;
+}
+
+function finishLevel(win) {
+  running = false; paused = false;
+  if (runTime > save.bestSec) save.bestSec = Math.floor(runTime);
+  const bonus = win ? 25 + save.level * 10 : 0;
+  if (win) { save.shards += bonus; save.cleared++; save.level++; }
+  save.persist();
+  document.getElementById("menuTitle").textContent = win ? `СЕКТОР ${save.level - 1} ПРОЙДЕН!` : "ПОГЛОЩЁН ЛАБИРИНТОМ";
+  document.getElementById("menuDesc").textContent = win ? `Награда: +${bonus} осколков. Время: ${Math.floor(runTime)}с.` : "Осколки сохранены. Прокачайся или повтори.";
+  refreshMenuUI(); document.getElementById("menuOverlay").classList.remove("hidden");
+}
+
+function update(dt) {
+  runTime += dt;
+  if (hitCooldown > 0) hitCooldown -= dt;
+  if (flashCd > 0) flashCd -= dt;
+  if (!isNight) {
+    cycleTimer -= dt;
+    if (cycleTimer <= 0) {
+      cycleTimer = 0; isNight = true; grievers.forEach(g => g.active = true);
+      if (!shiftDone) { shiftDone = true; shiftMazeWalls(); }
+      if (quest.type === "night" && !quest.done) { quest.done = true; save.shards += quest.reward; save.persist(); showToast(`Квест выполнен: +${quest.reward}💎`); }
+    }
+  }
+  const len = Math.hypot(joy.dx, joy.dy), baseSpd = 145 + (save.spdLv - 1) * 14;
+  const sprint = player.sprint && player.stamina > 3 && len > 0.15;
+  player.stamina = sprint ? Math.max(0, player.stamina - 32 * dt) : Math.min(player.maxStamina, player.stamina + 20 * dt);
+  if (len > 0.08) {
+    player.angle = Math.atan2(joy.dy, joy.dx);
+    moveCircle(player, joy.dx * (sprint ? baseSpd * 1.55 : baseSpd), joy.dy * (sprint ? baseSpd * 1.55 : baseSpd), dt);
+    audio.stepTimer -= dt * (sprint ? 1.6 : 1);
+    if (audio.stepTimer <= 0) { audio.stepTimer = 0.32; audio.tone(sprint ? 140 : 105, 0.05, "triangle", 0.035); }
+  }
+  player.battery = Math.max(0, player.battery - (isNight ? 2.1 : 0.7) * dt);
+  const pc = Math.floor(player.x / TILE), pr = Math.floor(player.y / TILE), rad = 3 + Math.floor((save.lgtLv - 1) * 0.6);
+  if (grid[pr]?.[pc] === 2 && player.hp < player.maxHp) player.hp = Math.min(player.maxHp, player.hp + 6 * dt);
+  for (let rr = pr - rad; rr <= pr + rad; rr++) for (let cc = pc - rad; cc <= pc + rad; cc++) if (rr >= 0 && cc >= 0 && rr < rows && cc < cols && Math.hypot(cc-pc, rr-pr) <= rad+0.3) explored[rr][cc] = true;
+
+  keys.forEach(k => { k.p += dt * 4; if (!k.taken && Math.hypot(player.x-k.x, player.y-k.y) < player.r+18) { k.taken = true; player.keysGot++; shake = 8; audio.tone(520, 0.18, "sine", 0.12, 260); if (player.keysGot >= 3) { gate.open = true; showToast("Врата открыты!"); } } });
+  pickups.forEach(p => {
+    if (!p.taken && Math.hypot(player.x-p.x, player.y-p.y) < player.r+15) {
+      p.taken = true;
+      if (p.type === "shard") { save.shards += 8; quest.cur++; if (quest.type === "shards" && !quest.done && quest.cur >= quest.target) { quest.done = true; save.shards += quest.reward; showToast(`Квест выполнен: +${quest.reward}💎`); } save.persist(); }
+      if (p.type === "battery") player.battery = Math.min(100, player.battery + 45);
+      if (p.type === "medkit") player.medkits++;
+      audio.tone(660, 0.12, "triangle", 0.08, 120);
+    }
+  });
+  if (gate.open && Math.hypot(player.x-gate.x, player.y-gate.y) < player.r+22) return finishLevel(true);
+
+  const dirs = [[1,0],[0,1],[-1,0],[0,-1]];
+  let closest = 9999;
+  grievers.forEach(g => {
+    if (!g.active) return;
+    if (g.stun > 0) { g.stun -= dt; return; }
+    const d = Math.hypot(player.x-g.x, player.y-g.y); if (d < closest) closest = d;
+    const gc = Math.floor(g.x/TILE), gr = Math.floor(g.y/TILE);
+    if (grid[gr]?.[gc] === 2) g.dir = (g.dir + 2) % 4;
+    if (d < TILE * 5 && grid[pr]?.[pc] !== 2) { const a = Math.atan2(player.y-g.y, player.x-g.x); moveCircle(g, Math.cos(a)*g.speed*1.16, Math.sin(a)*g.speed*1.16, dt); }
+    else { const [dx,dy] = dirs[g.dir], ox = g.x, oy = g.y; moveCircle(g, dx*g.speed, dy*g.speed, dt); if (Math.hypot(g.x-ox, g.y-oy) < 0.4 || Math.random() < 0.015) g.dir = Math.floor(Math.random()*4); }
+    if (d < player.r + g.r && grid[pr]?.[pc] !== 2 && hitCooldown <= 0) { player.hp -= 34; hitCooldown = 1.1; shake = 15; if (navigator.vibrate) navigator.vibrate(220); if (player.hp <= 0) finishLevel(false); }
+  });
+  if (closest < TILE * 4.5) { audio.hbTimer -= dt; if (audio.hbTimer <= 0) { audio.hbTimer = Math.max(0.28, closest/420); audio.tone(62, 0.12, "sine", 0.14, -18); } }
+  pulses.forEach(p => { p.r += 340 * dt; p.alpha -= 1.6 * dt; });
+  pulses = pulses.filter(p => p.alpha > 0);
+  shiftedWalls.forEach(sw => sw.t -= dt); shiftedWalls = shiftedWalls.filter(sw => sw.t > 0);
+  if (shake > 0) shake = Math.max(0, shake - 32 * dt);
+
+  document.getElementById("lvlText").textContent = save.level; document.getElementById("keysText").textContent = `${player.keysGot}/3`;
+  document.getElementById("shardsText").textContent = `${save.shards}💎`; document.getElementById("healCount").textContent = player.medkits;
+  document.getElementById("hpBar").style.width = `${(player.hp/player.maxHp)*100}%`;
+  document.getElementById("stBar").style.width = `${(player.stamina/player.maxStamina)*100}%`;
+  document.getElementById("btBar").style.width = `${player.battery}%`;
+  document.getElementById("questText").textContent = quest.done ? `${quest.text} ✓` : `${quest.text} (${Math.min(quest.cur,quest.target)}/${quest.target})`;
+  const cyc = document.getElementById("hudCycle");
+  if (!isNight) { cyc.className = "pill warn"; const m = String(Math.floor(cycleTimer/60)).padStart(2,"0"), s = String(Math.floor(cycleTimer%60)).padStart(2,"0"); document.getElementById("cycleLabel").innerHTML = `День: <b>${m}:${s}</b>`; }
+  else { cyc.className = "pill danger"; document.getElementById("cycleLabel").innerHTML = `<b>НОЧЬ</b>`; }
+  document.getElementById("gateLabel").textContent = gate.open ? "ВРАТА ОТКРЫТЫ" : `Ключей: ${3-player.keysGot}`;
+}
+function render() {
+  ctx.fillStyle = "#06080c"; ctx.fillRect(0, 0, W, H);
+  const sx = shake ? (Math.random()-0.5)*shake : 0, sy = shake ? (Math.random()-0.5)*shake : 0;
+  ctx.save(); ctx.translate(Math.round(W/2-player.x+sx), Math.round(H/2-player.y+sy));
+  const c0 = Math.max(0, Math.floor((player.x-W/2)/TILE)-1), c1 = Math.min(cols-1, Math.ceil((player.x+W/2)/TILE)+1);
+  const r0 = Math.max(0, Math.floor((player.y-H/2)/TILE)-1), r1 = Math.min(rows-1, Math.ceil((player.y+H/2)/TILE)+1);
+  for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+    if (!explored[r][c]) continue;
+    if (grid[r][c] === 1) ctx.drawImage(TEX.wall, c*TILE, r*TILE);
+    else { ctx.drawImage(TEX.floor, c*TILE, r*TILE); if (grid[r][c] === 2) { ctx.fillStyle = "rgba(34,197,94,0.16)"; ctx.fillRect(c*TILE, r*TILE, TILE, TILE); } }
+  }
+  shiftedWalls.forEach(sw => { ctx.strokeStyle = `rgba(251,191,36,${sw.t/2.5})`; ctx.lineWidth = 3; ctx.strokeRect(sw.x*TILE+2, sw.y*TILE+2, TILE-4, TILE-4); });
+  pulses.forEach(p => { ctx.strokeStyle = `rgba(125,211,252,${p.alpha})`; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI*2); ctx.stroke(); });
+  ctx.strokeStyle = gate.open ? "#4ade80" : "#f59e0b"; ctx.lineWidth = 3.5; ctx.strokeRect(gate.x-18, gate.y-18, 36, 36);
+  keys.forEach(k => { if (!k.taken) { ctx.fillStyle = "#38bdf8"; ctx.beginPath(); ctx.arc(k.x, k.y, 10+Math.sin(k.p)*2, 0, Math.PI*2); ctx.fill(); } });
+  pickups.forEach(p => { if (!p.taken) { ctx.fillStyle = p.type==="shard"?"#c084fc":p.type==="battery"?"#facc15":"#4ade80"; ctx.beginPath(); ctx.arc(p.x, p.y, 6.5, 0, Math.PI*2); ctx.fill(); } });
+  grievers.forEach(g => { if (g.active) { ctx.fillStyle = "#181d26"; ctx.strokeStyle = g.stun>0?"#38bdf8":"#ef4444"; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(g.x, g.y, g.r, 0, Math.PI*2); ctx.fill(); ctx.stroke(); } });
+  ctx.save(); ctx.translate(player.x, player.y); ctx.rotate(player.angle);
+  ctx.fillStyle = "#f8fafc"; ctx.beginPath(); ctx.arc(0, 0, player.r, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = "#22c55e"; ctx.beginPath(); ctx.arc(5, 0, 5, 0, Math.PI*2); ctx.fill();
+  ctx.restore(); ctx.restore();
+
+  const rLight = (isNight ? 135 : 225) + (save.lgtLv - 1) * 22;
+  const fog = ctx.createRadialGradient(W/2, H/2, rLight*0.35, W/2, H/2, rLight);
+  fog.addColorStop(0, "rgba(6,8,12,0)"); fog.addColorStop(1, isNight ? "rgba(3,5,10,0.94)" : "rgba(6,8,12,0.75)");
+  ctx.fillStyle = fog; ctx.fillRect(0, 0, W, H);
+  if (joy.active) { ctx.strokeStyle = "rgba(255,255,255,0.25)"; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(joy.sx, joy.sy, 54, 0, Math.PI*2); ctx.stroke(); ctx.fillStyle = "rgba(74,222,128,0.5)"; ctx.beginPath(); ctx.arc(joy.sx+joy.dx*54, joy.sy+joy.dy*54, 22, 0, Math.PI*2); ctx.fill(); }
+
+  rctx.clearRect(0, 0, 96, 96); const sc = 96 / cols;
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) if (explored[r][c]) { rctx.fillStyle = grid[r][c]===1?"rgba(148,163,184,0.35)":"rgba(30,41,59,0.75)"; rctx.fillRect(c*sc, r*sc, Math.ceil(sc), Math.ceil(sc)); }
+  rctx.fillStyle = gate.open ? "#4ade80" : "#f59e0b"; rctx.fillRect((gate.x/TILE)*sc-2, (gate.y/TILE)*sc-2, 4, 4);
+  grievers.forEach(g => { if (g.active) { rctx.fillStyle = "#ef4444"; rctx.beginPath(); rctx.arc((g.x/TILE)*sc, (g.y/TILE)*sc, 2.5, 0, Math.PI*2); rctx.fill(); } });
+  rctx.fillStyle = "#fff"; rctx.beginPath(); rctx.arc((player.x/TILE)*sc, (player.y/TILE)*sc, 3, 0, Math.PI*2); rctx.fill();
+}
+
+const joy = { active: false, id: null, sx: 0, sy: 0, dx: 0, dy: 0 };
+canvas.addEventListener("pointerdown", e => { if (!running || joy.active) return; audio.init(); joy.active = true; joy.id = e.pointerId; joy.sx = e.clientX; joy.sy = e.clientY; joy.dx = 0; joy.dy = 0; });
+addEventListener("pointermove", e => { if (!joy.active || e.pointerId !== joy.id) return; const m = 54; let dx = e.clientX-joy.sx, dy = e.clientY-joy.sy, l = Math.hypot(dx,dy); if (l > m) { dx = dx/l*m; dy = dy/l*m; } joy.dx = dx/m; joy.dy = dy/m; });
+const endJoy = e => { if (e.pointerId === joy.id) { joy.active = false; joy.id = null; joy.dx = 0; joy.dy = 0; } };
+addEventListener("pointerup", endJoy); addEventListener("pointercancel", endJoy);
+
+const sprintBtn = document.getElementById("sprintBtn");
+sprintBtn.addEventListener("pointerdown", e => { e.stopPropagation(); audio.init(); player.sprint = true; sprintBtn.classList.add("active"); });
+const stopSprint = () => { player.sprint = false; sprintBtn.classList.remove("active"); };
+sprintBtn.addEventListener("pointerup", stopSprint); sprintBtn.addEventListener("pointercancel", stopSprint);
+
+document.getElementById("healBtn").onclick = () => { audio.init(); if (player.medkits > 0 && player.hp < player.maxHp) { player.medkits--; player.hp = Math.min(player.maxHp, player.hp+45); showToast("+45 HP"); } };
+document.getElementById("flashBtn").onclick = triggerFlash;
+document.getElementById("themeBtn").onclick = () => { save.theme = THEMES[(THEMES.indexOf(save.theme)+1)%THEMES.length]; save.persist(); buildTextures(); };
+document.getElementById("soundBtn").onclick = () => { audio.muted = !audio.muted; showToast(audio.muted ? "Звук выкл" : "Звук вкл"); };
+document.getElementById("pauseBtn").onclick = () => { running = false; paused = true; document.getElementById("menuTitle").textContent = "ПАУЗА"; refreshMenuUI(); document.getElementById("menuOverlay").classList.remove("hidden"); };
+
+const buy = (k) => { audio.init(); const c = upgCost(save[k]); if (save.shards < c) return showToast("Мало осколков"); save.shards -= c; save[k]++; save.persist(); refreshMenuUI(); };
+document.getElementById("upgSpeed").onclick = () => buy("spdLv");
+document.getElementById("upgStamina").onclick = () => buy("staLv");
+document.getElementById("upgLight").onclick = () => buy("lgtLv");
+document.getElementById("startBtn").onclick = () => { audio.init(); document.getElementById("menuOverlay").classList.add("hidden"); if (!paused || player.hp <= 0) buildLevel(save.level); paused = false; running = true; lastTs = 0; };
+
+function loop(ts) { if (!lastTs) lastTs = ts; const dt = Math.min((ts-lastTs)/1000, 0.05); lastTs = ts; if (running) update(dt); render(); requestAnimationFrame(loop); }
+buildLevel(save.level); requestAnimationFrame(loop);
