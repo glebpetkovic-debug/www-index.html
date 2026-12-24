@@ -11,6 +11,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -21,14 +27,16 @@ jobs:
 
       - name: Build Debug APK
         run: |
+          ls -la www
           npm init -y
-          npm install @capacitor/core @capacitor/cli @capacitor/android
+          node -e "const p=require('./package.json'); p.name='maze-runner'; require('fs').writeFileSync('package.json', JSON.stringify(p,null,2));"
+          npm install --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
           npx cap init "Maze Runner" "com.glebasik.mazerunner" --web-dir www
           npx cap add android
           npx cap sync android
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --stacktrace
           ls -lh app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload APK Artifact
